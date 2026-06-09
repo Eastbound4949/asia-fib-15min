@@ -1,15 +1,17 @@
 """
 bot.py — XAUUSD Asia Session Opening Range Fibonacci Breakout
 =============================================================
-Paper-trading bot. Railway worker. Checks every 15 min during Asia session.
+Paper-trading bot. Railway worker. Runs every 2 min during Asia session.
 
-Strategy:
-  10:00 AM Sydney → first 15-min candle = Opening Range (OR)
-  Bullish OR candle → SHORT setup at 0.79 fib (low→high)
-  Bearish OR candle → LONG setup at 0.79 fib (high→low)
-  Entry on fib touch | SL beyond OR extreme | TP 2.0R | BE at 1R
+Strategy (3 timeframes):
+  15-min : 10:00 AM Sydney → OR candle → fib level calculated
+  2-min  : watch for FVG (Fair Value Gap) when price reaches fib zone
+  Entry  : FVG at fib level confirmed → enter at fib price
+  SL: beyond OR extreme + ATR buffer | TP: 2.0R | BE: move SL at 1R
 
-Data: yfinance GC=F (Gold futures — XAUUSD proxy, 15-min)
+  Bullish OR (low first) → SHORT | Bearish OR (high first) → LONG
+
+Data: yfinance GC=F 15-min (OR) + 2-min (FVG entry)
 Deploy: Railway worker — set env vars for Telegram + params
 """
 
@@ -33,8 +35,8 @@ if not os.path.exists("config.py"):
 import config
 import notifier
 import state as st
-from data_feed import fetch_15m, compute_atr, get_or_bar, get_latest_bar
-from strategy import build_setup, fib_touched, check_sl_hit, check_tp_hit, check_breakeven
+from data_feed import fetch_15m, fetch_2m, compute_atr, get_or_bar, get_latest_bar
+from strategy import build_setup, fib_touched, check_sl_hit, check_tp_hit, check_breakeven, detect_fvg_entry
 
 # ── Logging ───────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -84,8 +86,6 @@ def _close_trade(outcome: str, exit_price: float):
 
     if outcome == "win":
         pnl_r = config.RR_TARGET
-    elif outcome == "loss":
-        pnl_r = -1.0
     else:
         raw = (entry - exit_price) if bot_state.direction == "short" else (exit_price - entry)
         pnl_r = raw / rp if rp > 0 else 0.0
@@ -187,7 +187,7 @@ def _is_session_expired(or_time_str: str) -> bool:
 
 # ── Main tick ─────────────────────────────────────────────────────────────────
 def tick():
-    """Called every 15 minutes by scheduler."""
+    """Called every 2 minutes by scheduler during Asia session."""
     global bot_state
 
     now = datetime.now(TZ)
@@ -311,18 +311,18 @@ def tick():
         ))
         return
 
-    # ── Pending setup: watch for fib touch ───────────────────────────────────
+    # ── Pending setup: watch for 2-min FVG at fib zone ───────────────────────
     if bot_state.setup_active and not bot_state.in_trade:
         # Expire setup if session window passed
         if _is_session_expired(bot_state.or_time):
-            log.info("Session expired — no fib touch today")
-            _notify(notifier.fmt_no_trade("Price never reached fib level — session expired"))
+            log.info("Session expired — fib zone never triggered")
+            _notify(notifier.fmt_no_trade("Price never formed FVG at fib level — session expired"))
             bot_state.setup_active = False
             bot_state.trades_today = config.MAX_TRADES_PER_DAY
             st.save(bot_state)
             return
 
-        # Reconstruct setup to check touch
+        # Reconstruct setup for FVG check
         from strategy import Setup as _Setup
         pending = _Setup(
             direction=bot_state.direction,
@@ -335,9 +335,31 @@ def tick():
             or_time=bot_state.or_time,
         )
 
-        if fib_touched(pending, latest):
-            entry_price = pending.key_fib
-            _enter_trade(pending, entry_price)
+        # Fetch 2-min data for FVG detection; fall back to 15-min fib touch
+        triggered = False
+        try:
+            df_2m = fetch_2m(config.TICKER, days=3)
+            if not df_2m.empty:
+                triggered = detect_fvg_entry(df_2m, pending)
+                if triggered:
+                    log.info(
+                        f"2-MIN FVG CONFIRMED | {pending.direction.upper()} | "
+                        f"fib={pending.key_fib:.2f}"
+                    )
+            if not triggered:
+                # Fallback: 15-min fib touch if 2-min data unavailable/no FVG yet
+                triggered = fib_touched(pending, latest)
+                if triggered:
+                    log.info(
+                        f"FIB TOUCH (15-min fallback) | {pending.direction.upper()} | "
+                        f"fib={pending.key_fib:.2f}"
+                    )
+        except Exception as e:
+            log.warning(f"2-min fetch failed ({e}) — using 15-min fib touch")
+            triggered = fib_touched(pending, latest)
+
+        if triggered:
+            _enter_trade(pending, pending.key_fib)
         else:
             log.info(
                 f"WATCHING | {pending.direction.upper()} | "
@@ -365,16 +387,21 @@ def main():
     _notify(notifier.fmt_startup(config.TICKER, bot_state.balance, config.PAPER_TRADING))
 
     scheduler = BlockingScheduler(timezone=config.TIMEZONE)
+    session_start = config.OR_HOUR
+    session_end   = config.OR_HOUR + config.SESSION_HOURS
     scheduler.add_job(
         tick,
         trigger="cron",
-        minute="2,17,32,47",   # 2 min after each 15-min mark
-        hour="*",
+        minute="*/2",
+        hour=f"{session_start}-{session_end}",
         day_of_week="mon-fri",
         id="tick",
     )
 
-    log.info("Scheduler started — checking at :02, :17, :32, :47 each hour (Mon-Fri)")
+    log.info(
+        f"Scheduler started — every 2 min, "
+        f"{session_start:02d}:00–{session_end:02d}:00 Sydney (Mon-Fri)"
+    )
     tick()  # run immediately on startup
 
     try:

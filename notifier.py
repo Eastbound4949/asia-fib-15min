@@ -72,8 +72,8 @@ def fmt_breakeven(entry):
 
 
 def fmt_exit(direction, outcome, entry, exit_price, pnl_r, dollar_pnl, balance):
-    emoji = "WINNER" if pnl_r > 0 else ("TIMEOUT" if "session" in outcome.lower() or "day" in outcome.lower() else "LOSS")
-    icon  = "+" if pnl_r > 0 else "-"
+    emoji = "WINNER" if pnl_r > 0 else ("BREAKEVEN" if pnl_r == 0.0 else ("TIMEOUT" if "session" in outcome.lower() or "day" in outcome.lower() else "LOSS"))
+    icon  = "+" if pnl_r >= 0 else "-"
     return (
         f"*XAUUSD — TRADE CLOSED [{emoji}]*\n"
         f"Direction:  `{direction.upper()}`\n"
