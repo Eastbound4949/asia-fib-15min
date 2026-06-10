@@ -31,6 +31,23 @@ def compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
     return tr.rolling(period).mean()
 
 
+def fetch_2m(ticker: str, days: int = 5) -> pd.DataFrame:
+    """Return last N days of 2-min bars (yfinance max ~60 days), UTC-indexed."""
+    df = yf.download(ticker, period=f"{days}d", interval="2m",
+                     auto_adjust=True, progress=False)
+    if df.empty:
+        return pd.DataFrame()
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df.columns = [c.lower() for c in df.columns]
+    df = df[["open", "high", "low", "close"]].dropna()
+    if df.index.tz is None:
+        df.index = df.index.tz_localize("UTC")
+    else:
+        df.index = df.index.tz_convert("UTC")
+    return df
+
+
 def get_or_bar(df: pd.DataFrame, sydney_tz, or_hour: int = 10, or_minute: int = 0):
     """Return the 15-min bar that opens at or_hour:or_minute Sydney local time (today)."""
     import datetime

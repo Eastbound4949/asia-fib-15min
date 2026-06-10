@@ -35,3 +35,16 @@ MAX_TRADES_PER_DAY = int(os.environ.get("MAX_TRADES_PER_DAY",  "1"))
 LOG_FILE  = os.environ.get("LOG_FILE",  "trades_log.csv")
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO")
 STATE_FILE = os.environ.get("STATE_FILE", "bot_state.json")
+
+# ── Live execution relay (MT5 EA polls this) ──────────────────────────────────
+# MT5's hosted VPS is EA-only (no Python/Flask there). When enabled, every
+# paper "TRADE ENTERED" queues a signal via signal_server.push_signal();
+# AsiaFibSignalRelay_EA.mq5 polls GET /signal (WebRequest) and executes it.
+# Paper balance tracking continues unchanged for comparison.
+LIVE_TRADING_ENABLED = os.environ.get("LIVE_TRADING_ENABLED", "false").lower() == "true"
+SIGNAL_SECRET        = os.environ.get("SIGNAL_SECRET", "")
+SIGNAL_PORT          = int(os.environ.get("PORT", os.environ.get("SIGNAL_PORT", "8080")))
+BRIDGE_SYMBOL        = os.environ.get("BRIDGE_SYMBOL", "GOLD")      # broker symbol (Admirals: GOLD)
+BRIDGE_CONTRACT_SIZE = float(os.environ.get("BRIDGE_CONTRACT_SIZE", "100"))  # 1 lot = 100oz
+BRIDGE_LOT_STEP      = float(os.environ.get("BRIDGE_LOT_STEP",      "0.01"))
+BRIDGE_MIN_LOT       = float(os.environ.get("BRIDGE_MIN_LOT",       "0.01"))

@@ -34,6 +34,7 @@ if not os.path.exists("config.py"):
 
 import config
 import notifier
+import signal_server
 import state as st
 from data_feed import fetch_15m, fetch_2m, compute_atr, get_or_bar, get_latest_bar
 from strategy import build_setup, fib_touched, check_sl_hit, check_tp_hit, check_breakeven, detect_fvg_entry
@@ -125,6 +126,38 @@ def _close_trade(outcome: str, exit_price: float):
     st.save(bot_state)
 
 
+def _send_live_signal(setup, dollar_risk: float):
+    """Queue an entry signal for the MT5 EA to pick up via /signal poll.
+
+    Best-effort: paper balance/state tracking already happened in
+    _enter_trade — this just hands the EA what it needs to mirror the trade.
+    """
+    if not config.LIVE_TRADING_ENABLED:
+        return
+
+    sl_points = setup.risk_pts
+    tp_points = setup.risk_pts * config.RR_TARGET
+    raw_lots = dollar_risk / (sl_points * config.BRIDGE_CONTRACT_SIZE)
+    lots = max(config.BRIDGE_MIN_LOT,
+               round(raw_lots / config.BRIDGE_LOT_STEP) * config.BRIDGE_LOT_STEP)
+
+    payload = {
+        "symbol": config.BRIDGE_SYMBOL,
+        "direction": "sell" if setup.direction == "short" else "buy",
+        "volume": round(lots, 2),
+        "sl_points": round(sl_points, 2),
+        "tp_points": round(tp_points, 2),
+        "client_tag": f"asiafib-{setup.or_time}",
+    }
+    signal_server.push_signal(payload)
+    _notify(
+        f"*LIVE SIGNAL QUEUED*\n{payload['direction'].upper()} "
+        f"{payload['volume']} lots {payload['symbol']} | "
+        f"SL {payload['sl_points']}pts / TP {payload['tp_points']}pts\n"
+        f"Waiting for EA poll..."
+    )
+
+
 def _enter_trade(setup, current_price: float):
     global bot_state
     dollar_risk = bot_state.balance * (config.RISK_PER_TRADE_PCT / 100)
@@ -150,6 +183,7 @@ def _enter_trade(setup, current_price: float):
         setup.direction, current_price, setup.sl, setup.tp,
         setup.risk_pts, dollar_risk, bot_state.balance, config.RR_TARGET
     ))
+    _send_live_signal(setup, dollar_risk)
 
 
 def _session_reset():
@@ -385,6 +419,9 @@ def main():
     log.info(f"State loaded | balance=${bot_state.balance:,.2f} | in_trade={bot_state.in_trade}")
 
     _notify(notifier.fmt_startup(config.TICKER, bot_state.balance, config.PAPER_TRADING))
+
+    if config.LIVE_TRADING_ENABLED:
+        signal_server.start_in_background()
 
     scheduler = BlockingScheduler(timezone=config.TIMEZONE)
     session_start = config.OR_HOUR

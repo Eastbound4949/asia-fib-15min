@@ -93,3 +93,42 @@ def check_breakeven(direction: str, entry: float, risk_pts: float, bar: pd.Serie
     if direction == "short":
         return float(bar["low"]) <= entry - risk_pts
     return float(bar["high"]) >= entry + risk_pts
+
+
+def detect_fvg_entry(df_2m: pd.DataFrame, setup: Setup, lookback: int = 10) -> bool:
+    """
+    Scan last `lookback` 2-min bars for an FVG overlapping the fib entry zone.
+
+    SHORT setup → bearish FVG: bar[i].high < bar[i-2].low, gap near fib level.
+    LONG  setup → bullish FVG: bar[i].low  > bar[i-2].high, gap near fib level.
+
+    Tolerance: fib level must fall within the gap extended by 40% of risk_pts.
+    Falls back gracefully if fewer than 3 bars available.
+    """
+    if df_2m is None or df_2m.empty or len(df_2m) < 3:
+        return False
+
+    recent = df_2m.iloc[-lookback:] if len(df_2m) >= lookback else df_2m
+    fib = setup.key_fib
+    tol = setup.risk_pts * 0.4
+
+    for i in range(2, len(recent)):
+        c0 = recent.iloc[i - 2]
+        c2 = recent.iloc[i]
+
+        if setup.direction == "short":
+            # Bearish FVG: gap between c0.low and c2.high (c2.high < c0.low)
+            if float(c2["high"]) < float(c0["low"]):
+                gap_bot = float(c2["high"])
+                gap_top = float(c0["low"])
+                if gap_bot - tol <= fib <= gap_top + tol:
+                    return True
+        else:
+            # Bullish FVG: gap between c0.high and c2.low (c2.low > c0.high)
+            if float(c2["low"]) > float(c0["high"]):
+                gap_bot = float(c0["high"])
+                gap_top = float(c2["low"])
+                if gap_bot - tol <= fib <= gap_top + tol:
+                    return True
+
+    return False
